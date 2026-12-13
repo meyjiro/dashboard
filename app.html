@@ -539,6 +539,7 @@ details.opsbar[open]{display:block}
 .cal-cell.dim{color:var(--text2);opacity:.35}
 .cal-cell.today{background:var(--accent-light);font-weight:700}
 .cal-cell.sel{outline:2px solid var(--accent)}
+.cal-cell.sick::after{content:'🤒';position:absolute;top:1px;right:2px;font-size:8px;line-height:1}
 .cal-cell .mk{font-size:9px;line-height:1}
 .cal-cell .dots{display:flex;justify-content:center;gap:2px;margin-top:2px;flex-wrap:wrap}
 .cal-cell .dot{width:5px;height:5px;border-radius:50%;background:var(--accent)}
@@ -1236,6 +1237,8 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
         <button class="chip" data-tpl="気分: ">🙂 気分</button>
         <button class="chip" data-tpl="生理きた">🩸 生理きた</button>
         <button class="chip" data-tpl="生理おわった">🩸 終わった</button>
+        <button class="chip" id="sick-start">🤒 体調不良</button>
+        <button class="chip" id="sick-end">🌤 元気になった</button>
       </div>
       <div class="section-title">こころとからだ<span class="sec-note">日記タブで記録した5段階</span></div>
       <div class="card" id="health-mood"><p class="empty">日記タブで「こころ」「からだ」を押すと、ここに出ます</p></div>
@@ -1499,7 +1502,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-02.1';
+const APP_VERSION = '2026-12-13.1';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -1829,8 +1832,11 @@ async function loadNums(){
       const rows=parseCsv(csv).filter(r=>r.date);
       const todayS=new Date().toLocaleDateString('sv-SE');
       const done=rows.filter(r=>r.date!==todayS), cur=done[done.length-1];
-      const base=hStats(rows,todayS), sc=hScore(cur,base);
-      if(sc){
+      await loadSick();
+      const base=hStats(rows,todayS), sc=hScore(cur,base), sk=sickNow();
+      if(sk){
+        cards.push({i:'🤒', t:`療養中 ${sk.day}日目`, s:'記録はお休みでいい期間', m:`${+sk.start.slice(5,7)}/${+sk.start.slice(8,10)}〜`});
+      } else if(sc){
         const n=sc.total;
         const lv = n>=74?['🔥','絶好調']: n>=62?['🟢','好調']: n>=50?['⚪️','ふつう']: n>=40?['🟡','要注意']:['🔴','休養'];
         let streak=0;
@@ -2721,7 +2727,7 @@ function renderCal() {
                 || markFor(it.label, it.field);
       return m ? `<span class="mk">${m}</span>` : `<span class="dot ${fieldClass(it.field)}"></span>`;
     }).join('') + more;
-    html += `<div class="cal-cell${inMonth ? '' : ' dim'}${ds === todayS ? ' today' : ''}${ds === calSel ? ' sel' : ''}" data-d="${ds}">${d.getDate()}<div class="dots">${dots}</div></div>`;
+    html += `<div class="cal-cell${inMonth ? '' : ' dim'}${ds === todayS ? ' today' : ''}${ds === calSel ? ' sel' : ''}${inMonth && sickOn(ds) ? ' sick' : ''}" data-d="${ds}"${inMonth && sickOn(ds) ? ' title="療養"' : ''}>${d.getDate()}<div class="dots">${dots}</div></div>`;
   }
   $('cal-grid').innerHTML = html;
   document.querySelectorAll('.cal-cell').forEach(c => c.addEventListener('click', () => {
@@ -3446,7 +3452,7 @@ const H_GROUPS = [
 function hStats(rows, todayS) {
   const base = {};
   for (const [col] of H_METRICS) {
-    const v = rows.filter(r => r.date !== todayS && r[col] !== '' && r[col] != null && !isNaN(+r[col])).map(r => +r[col]);
+    const v = rows.filter(r => r.date !== todayS && !sickOn(r.date) && r[col] !== '' && r[col] != null && !isNaN(+r[col])).map(r => +r[col]);
     if (v.length < 8) continue;
     const win = v.slice(-60);
     const sorted = [...win].sort((a, b) => a - b);
@@ -3483,16 +3489,23 @@ function renderHealthHero(rows, todayS) {
   if (!cur) return;
   const base = hStats(rows, todayS);
   const sc = hScore(cur, base);
-  if (!sc) return;
+  const sk = sickNow();
+  const SICK_MSG = '記録はお休みでいい期間です。空いた日は「療養」として残ります。';
+  if (!sc) {   // Apple Watch を外していて点数が出ない日も、療養中の表示だけは出す
+    if (sk) $('health-hero').innerHTML = `<div class="hero"><div class="hero-top"><div class="hero-txt"><div class="st">🤒 療養中 ${sk.day}日目</div><div class="msg">${SICK_MSG}</div></div></div></div>`;
+    return;
+  }
   const n = sc.total;
 
   // ── 状態と一言 ──
   // 50点 = ふだん通り。実データの分布（直近10日で47〜72点）に合わせた閾値
-  const LV = n >= 74 ? { i: '🔥', c: 'var(--ok)',     t: '絶好調', m: 'ここまで整うのは珍しいです。今日は何をやっても大丈夫。' }
+  let LV = n >= 74 ? { i: '🔥', c: 'var(--ok)',     t: '絶好調', m: 'ここまで整うのは珍しいです。今日は何をやっても大丈夫。' }
           : n >= 62 ? { i: '🟢', c: 'var(--accent)', t: '好調',   m: 'ふだんより良い状態です。このまま進めて問題ありません。' }
           : n >= 50 ? { i: '⚪️', c: 'var(--text2)',  t: 'ふつう', m: 'いつも通りです。特に気にすることはありません。' }
           : n >= 40 ? { i: '🟡', c: 'var(--warn)',   t: '要注意', m: '少し落ちています。無理をしなければ2〜3日で戻ります。' }
                     : { i: '🔴', c: 'var(--red)',    t: '休養',   m: '回復を優先してください。重い判断は明日に回すのが安全です。' };
+
+  if (sk) LV = { i: '🤒', c: 'var(--text2)', t: `療養中 ${sk.day}日目`, m: SICK_MSG };
 
   // ── 褒めるところ（具体的な事実だけ。無理に褒めない）──
   const good = [], warn = [];
@@ -3517,7 +3530,7 @@ function renderHealthHero(rows, todayS) {
   const st7 = tail('steps', 7);
   if (st7.length === 7 && st7.every(v => v >= 8000)) good.push(['🎯', '7日連続で8,000歩超え']);
   // 7日ぶんのスコアを出して自己ベスト判定にも使う
-  const hist = done.slice(-14).map(r => ({ d: r.date, s: (hScore(r, base) || {}).total })).filter(x => x.s != null);
+  const hist = done.slice(-14).map(r => ({ d: r.date, s: (hScore(r, base) || {}).total, sick: sickOn(r.date) })).filter(x => x.s != null);
   if (hist.length >= 7 && hist[hist.length - 1].s >= Math.max(...hist.map(x => x.s))) good.push(['⭐️', '2週間で最高のコンディション']);
 
   // 何も褒めるところが無い日でも、ふだんより良い指標が1つは拾う（毎日ここを見る動機になる）
@@ -3540,6 +3553,7 @@ function renderHealthHero(rows, todayS) {
   let zero = 0;
   for (let i = done.length - 1; i >= 0; i--) {
     if (i < done.length - 1 && dayDiff(done[i + 1].date, done[i].date) !== 1) break;
+    if (sickOn(done[i].date)) break;      // 療養の日は「動けていない」に数えない
     if (!(+done[i].exercise_min >= 15)) zero++; else break;
   }
   if (zero >= 3) warn.push(['warn', `${zero}日ほとんど動けていない`]);
@@ -3548,6 +3562,8 @@ function renderHealthHero(rows, todayS) {
   const dd = dv('double_support_pct');
   if (dd != null && dd >= 1.5) warn.push(['warn', '両脚支持が伸びている（かばい歩き）']);
   if (window.__hormoneZone && n < 50) warn.push(['warn', 'ホルモン期と重なる時期です']);
+
+  if (sk) warn.length = 0;                // 療養中は注意を出さない
 
   // ── リング ──
   const C = 2 * Math.PI * 42;
@@ -3576,10 +3592,63 @@ function renderHealthHero(rows, todayS) {
     ${hist.length >= 3 ? `<div class="spark7">
       ${hist.slice(-14).map(x => {
         const c = x.s >= 74 ? 'var(--ok)' : x.s >= 62 ? 'var(--accent)' : x.s >= 50 ? 'var(--text2)' : x.s >= 40 ? 'var(--warn)' : 'var(--red)';
+        if (x.sick) return `<i title="${x.d} 療養" style="height:${Math.max(8, x.s)}%;background:repeating-linear-gradient(45deg,var(--text2),var(--text2) 2px,transparent 2px,transparent 5px);opacity:.5"></i>`;
         return `<i title="${x.d} ${x.s}点" style="height:${Math.max(8, x.s)}%;background:${c};opacity:${x.d === cur.date ? 1 : .42}"></i>`;
       }).join('')}
-    </div><div class="sparkcap">直近${hist.length}日のコンディション（右が最新）</div>` : ''}
+    </div><div class="sparkcap">直近${hist.length}日のコンディション（右が最新${hist.some(x => x.sick) ? '・斜線は療養' : ''}）</div>` : ''}
   </div>`;
+}
+
+// ══ 療養（体調不良）の期間（2026-12-13 メグ希望）══
+//   「体調を崩してダッシュボードを更新できない時に罪悪感が生まれないように」。
+//   「🤒 体調不良」を押した日から「🌤 元気になった」を押した日までを療養として残す（claude-context の inbox/sick_log.csv）。
+//   療養中は「◯日動けていない」などの注意を出さず、その日は「ふだん」の基準にも入れない。
+const SICK_LOG = 'inbox/sick_log.csv', SICK_HEAD = 'start,end,note';
+let sickPeriods = [], sickLoading = null;
+const sickToday = () => new Date().toLocaleDateString('sv-SE');
+function sickOn(ds) { const t = sickToday(); return sickPeriods.some(p => ds >= p.start && ds <= (p.end || t)); }
+function sickNow() {
+  const t = sickToday(), p = sickPeriods.find(x => !x.end && x.start <= t);
+  return p ? { start: p.start, day: Math.round((new Date(t) - new Date(p.start)) / 86400000) + 1, p } : null;
+}
+function loadSick(force) {
+  if (!sickLoading || force) sickLoading = (async () => {
+    try {
+      const csv = await repoFile(REPO, SICK_LOG);
+      sickPeriods = csv ? parseCsv(csv).filter(r => r.start).map(r => ({ start: r.start, end: r.end || '', note: r.note || '' })) : [];
+    } catch (e) {}
+    renderSickBtns();
+    try { renderCal(); } catch (e) {}
+  })();
+  return sickLoading;
+}
+function renderSickBtns() {
+  const a = $('sick-start'), b = $('sick-end'); if (!a || !b) return;
+  const sk = sickNow();
+  a.textContent = sk ? `🤒 療養中 ${sk.day}日目` : '🤒 体調不良';
+  b.style.opacity = sk ? '' : '.4';
+}
+async function sickSet(start) {
+  await loadSick();
+  const t = sickToday(), sk = sickNow(), md = s => `${+s.slice(5, 7)}/${+s.slice(8, 10)}`;
+  try {
+    if (start) {
+      if (sk) { toast(`もう療養中になっているよ（${md(sk.start)}〜）`); return; }
+      if (!confirm('今日から「体調不良」として記録する？\n元気になるまで、記録が空いても注意は出なくなるよ')) return;
+      await putCsvRow(SICK_LOG, SICK_HEAD, t, `${t},,`, `体調不良を記録 ${t}〜`);
+      sickPeriods.push({ start: t, end: '', note: '' });
+      toast('🤒 記録しました。ゆっくり休んでね');
+    } else {
+      if (!sk) { toast('療養中の記録はないよ'); return; }
+      if (!confirm(`${md(sk.start)}からの療養を、今日で終わりにする？`)) return;
+      await putCsvRow(SICK_LOG, SICK_HEAD, sk.start, `${sk.start},${t},${sk.p.note}`, `元気になった ${sk.start}〜${t}`);
+      sk.p.end = t;
+      toast('🌤 おかえり');
+    }
+  } catch (e) { toast('記録できませんでした: ' + e.message); return; }
+  renderSickBtns();
+  try { renderCal(); } catch (e) {}
+  if (window.__hRows) renderHealthHero(window.__hRows, t);
 }
 
 // ══ 年齢別の正常値（2026-09-13 メグ希望）══
@@ -3789,6 +3858,7 @@ async function renderHealthFresh(rows, todayS) {
     : `<div class="hfresh ${cls}">${icon} <b>${title}</b><span>${esc(why)}</span></div>`;
 }
 async function loadHealth() {
+  await loadSick();
   await loadCycle();
   loadMoodChart();
   try {
@@ -3806,6 +3876,7 @@ async function loadHealth() {
       if (wl) parseCsv(wl).forEach(r => { if (r.date && r.weight_kg) wm[r.date] = +r.weight_kg; });
       const ks = Object.keys(wm).sort(); window.__latestWeight = ks.length ? wm[ks[ks.length - 1]] : null;
     } catch (e) {}
+    window.__hRows = rows;
     renderHealthFresh(rows, todayS);
     renderHealthHero(rows, todayS);
     renderHealthRows(rows, todayS);
@@ -5412,6 +5483,7 @@ function setupEvents() {
   if ($('sl-save')) $('sl-save').addEventListener('click', saveSleep);
   if ($('wt-save')) $('wt-save').addEventListener('click', saveWeight);
   if ($('pp-yes')) $('pp-yes').addEventListener('click', () => savePoop(true));
+  if ($('sick-start')) { $('sick-start').addEventListener('click', () => sickSet(true)); $('sick-end').addEventListener('click', () => sickSet(false)); }
   if ($('pp-no')) $('pp-no').addEventListener('click', () => savePoop(false));
   if ($('dy-save')) $('dy-save').addEventListener('click', dySave);
   if ($('dy-text')) $('dy-text').addEventListener('input', e => { if (dySel) dyDraft(dySel, e.target.value.trim() ? e.target.value : ''); });
@@ -5430,7 +5502,7 @@ function setupEvents() {
   $('cal-modal').addEventListener('click', e => {
     if (e.target.id === 'cal-modal') $('cal-modal').classList.add('hidden');
   });
-  document.querySelectorAll('.chip').forEach(ch => ch.addEventListener('click', () => {
+  document.querySelectorAll('.chip[data-tpl]').forEach(ch => ch.addEventListener('click', () => {
     switchTab('inbox');
     const ta = $('inbox-text');
     ta.value = ch.dataset.tpl; ta.focus();
