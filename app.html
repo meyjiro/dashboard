@@ -1501,7 +1501,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-13.3';
+const APP_VERSION = '2026-12-14.1';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -1837,11 +1837,13 @@ async function loadNums(){
         cards.push({i:'🤒', t:`療養中 ${sk.day}日目`, s:'記録はお休みでいい期間', m:`${+sk.start.slice(5,7)}/${+sk.start.slice(8,10)}〜`});
       } else if(sc){
         const n=sc.total;
-        const lv = n>=74?['🔥','絶好調']: n>=62?['🟢','好調']: n>=50?['⚪️','ふつう']: n>=40?['🟡','要注意']:['🔴','休養'];
+        const cuts=hCuts(rows,todayS,base);
+        const lv = n>=74?['🔥','絶好調']: n>=62?['🟢','好調']: n>cuts.warn?['⚪️','ふつう']: n>cuts.rest?['🟡','要注意']:['🔴','休養'];
+        await loadHealthCond(); const hcA=window.__hcAlerts||[];
         let streak=0;
         for(let i=done.length-1;i>=0;i--){ if(+done[i].exercise_min>=30) streak++; else break; }
         cards.push({i:lv[0], t:`${n}点 ${lv[1]}`,
-          s:streak>=3?`運動<b>${streak}日連続</b>`:`歩数 ${(+cur.steps||0).toLocaleString()}歩`,
+          s:hcA.length?'💪 今日は軽めに・早く寝る日':streak>=3?`運動<b>${streak}日連続</b>`:`歩数 ${(+cur.steps||0).toLocaleString()}歩`,
           m:`${+cur.date.slice(5,7)}/${+cur.date.slice(8,10)}の記録`});
       }
     }
@@ -3453,7 +3455,9 @@ function hStats(rows, todayS) {
   for (const [col] of H_METRICS) {
     const v = rows.filter(r => r.date !== todayS && !sickOn(r.date) && r[col] !== '' && r[col] != null && !isNaN(+r[col])).map(r => +r[col]);
     if (v.length < 8) continue;
-    const win = v.slice(-60);
+    // 🔴 2026-12-14: 60日→120日。60日だと、調子の悪かった夏が基準だった9月は点数が高く出すぎ、
+    //    基準が良い9月に入れ替わった10月は「下がった」ように見えた（体は変わっていない）。一時期に引っ張られにくくする
+    const win = v.slice(-120);
     const sorted = [...win].sort((a, b) => a - b);
     const m = sorted[sorted.length >> 1];
     const sd = Math.sqrt(win.reduce((s, x) => s + (x - m) ** 2, 0) / win.length) || 1;
@@ -3482,6 +3486,25 @@ function hScore(row, base) {
   return w ? { total: Math.round(sum / w), per } : null;
 }
 
+// 低い側の区切り（2026-12-14）。前は「50点未満＝要注意・40点未満＝休養」で固定だったが、
+// ふつうの日の半分以上が50点未満になり、「要注意」がほぼ毎日出て意味がなくなっていた（10/8〜12/7 の検算）。
+// 自分の直近60日の点数の中で、下から2割に入った日だけ「要注意」、下から1割に入った日だけ「休養」にする。
+function hCuts(rows, todayS, base) {
+  const s = rows.filter(r => r.date !== todayS && !sickOn(r.date)).slice(-60)
+    .map(r => (hScore(r, base) || {}).total).filter(x => x != null).sort((a, b) => a - b);
+  if (s.length < 20) return { warn: 49, rest: 39 };
+  return { warn: Math.min(49, s[Math.floor((s.length - 1) * 0.2)]), rest: Math.min(39, s[Math.floor((s.length - 1) * 0.1)]) };
+}
+// 体の「本物の落ち込み」の知らせ（Macの _tools/health-condition.py が30分ごとに判定して書く）
+let hcLoading = null;
+function loadHealthCond() {
+  if (!hcLoading) hcLoading = (async () => {
+    try { const t = await repoFile(REPO, 'inbox/health_condition.json'); window.__hcAlerts = t ? (JSON.parse(t).alerts || []) : []; }
+    catch (e) { window.__hcAlerts = []; }
+  })();
+  return hcLoading;
+}
+
 function renderHealthHero(rows, todayS) {
   const done = rows.filter(r => r.date !== todayS);
   const cur = done[done.length - 1];
@@ -3498,10 +3521,11 @@ function renderHealthHero(rows, todayS) {
 
   // ── 状態と一言 ──
   // 50点 = ふだん通り。実データの分布（直近10日で47〜72点）に合わせた閾値
+  const cuts = hCuts(rows, todayS, base);
   let LV = n >= 74 ? { i: '🔥', c: 'var(--ok)',     t: '絶好調', m: 'ここまで整うのは珍しいです。今日は何をやっても大丈夫。' }
           : n >= 62 ? { i: '🟢', c: 'var(--accent)', t: '好調',   m: 'ふだんより良い状態です。このまま進めて問題ありません。' }
-          : n >= 50 ? { i: '⚪️', c: 'var(--text2)',  t: 'ふつう', m: 'いつも通りです。特に気にすることはありません。' }
-          : n >= 40 ? { i: '🟡', c: 'var(--warn)',   t: '要注意', m: '少し落ちています。無理をしなければ2〜3日で戻ります。' }
+          : n > cuts.warn ? { i: '⚪️', c: 'var(--text2)',  t: 'ふつう', m: 'いつも通りです。特に気にすることはありません。' }
+          : n > cuts.rest ? { i: '🟡', c: 'var(--warn)',   t: '要注意', m: 'この60日の中で低いほうです。無理をしなければ2〜3日で戻ります。' }
                     : { i: '🔴', c: 'var(--red)',    t: '休養',   m: '回復を優先してください。重い判断は明日に回すのが安全です。' };
 
   if (sk) LV = { i: '🤒', c: 'var(--text2)', t: `療養中 ${sk.day}日目`, m: SICK_MSG };
@@ -3565,6 +3589,10 @@ function renderHealthHero(rows, todayS) {
   // 療養中と、最新の記録が療養の日のときは、注意も「◯日で最高」も出さない
   // （療養の日は基準から外してあるので、「最高」「最も低い」は療養前の古い日の値で出てしまう）
   if (sk || sickOn(cur.date)) { warn.length = 0; good.length = 0; }
+  // 本物の落ち込みの知らせ（めったに出ない）。出た日は一言もそれに替える
+  const hcA = sk ? [] : (window.__hcAlerts || []);
+  hcA.forEach(a => warn.unshift(['bad', a.kind === 'recover' ? '体に負担の印（7日平均）' : '歩く速さが2週間落ちたまま']));
+  if (hcA.length) LV.m = hcA[0].text;
 
   // ── リング ──
   const C = 2 * Math.PI * 42;
@@ -3592,7 +3620,7 @@ function renderHealthHero(rows, todayS) {
     </div>` : ''}
     ${hist.length >= 3 ? `<div class="spark7">
       ${hist.slice(-14).map(x => {
-        const c = x.s >= 74 ? 'var(--ok)' : x.s >= 62 ? 'var(--accent)' : x.s >= 50 ? 'var(--text2)' : x.s >= 40 ? 'var(--warn)' : 'var(--red)';
+        const c = x.s >= 74 ? 'var(--ok)' : x.s >= 62 ? 'var(--accent)' : x.s > cuts.warn ? 'var(--text2)' : x.s > cuts.rest ? 'var(--warn)' : 'var(--red)';
         if (x.sick) return `<i title="${x.d} 療養" style="height:${Math.max(8, x.s)}%;background:repeating-linear-gradient(45deg,var(--text2),var(--text2) 2px,transparent 2px,transparent 5px);opacity:.5"></i>`;
         return `<i title="${x.d} ${x.s}点" style="height:${Math.max(8, x.s)}%;background:${c};opacity:${x.d === cur.date ? 1 : .42}"></i>`;
       }).join('')}
@@ -3860,6 +3888,7 @@ async function renderHealthFresh(rows, todayS) {
 }
 async function loadHealth() {
   await loadSick();
+  await loadHealthCond();
   await loadCycle();
   loadMoodChart();
   try {
