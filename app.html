@@ -1501,7 +1501,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-14.1';
+const APP_VERSION = '2026-12-14.2';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -1662,6 +1662,10 @@ const OPS = [
     repo:'meyjiro/personal', path:'money/ibkr_summary.json', limit:2,
     read:t=>{ const j=JSON.parse(t); return j.updated||j.asof||j.date||j.generated_at; },
     verify:t=>{ const j=JSON.parse(t); return (+j.nav_end>0 && Array.isArray(j.positions)) ? null : '総資産か保有の中身が空'; } },
+  { name:'Bitkub',       why:'毎朝6:40にMacが残高と注文を記録（見るだけの鍵）',
+    repo:'meyjiro/personal', path:'money/bitkub_summary.json', limit:2,
+    read:t=>JSON.parse(t).updated,
+    verify:t=>{ const j=JSON.parse(t); return j.error ? j.error : (+j.total_thb>0 ? null : '合計が空'); } },
   { name:'Wise残高',     why:'毎朝6:30にMacが記録',
     repo:'meyjiro/personal', path:'money/wise_balances.csv', limit:1.5,
     read:t=>{ const r=t.trim().split('\n'); return r[r.length-1].split(',')[0]; } },
@@ -4590,6 +4594,29 @@ async function loadFx(ibkrRate, jpyDebt) {
   };
 }
 
+// ── 投資タブ: Bitkub（タイの暗号通貨取引所・見るだけの鍵で毎朝6:40に取り込み・2026-12-14〜）──
+async function loadBitkub() {
+  const el = $('bitkub-card'); if (!el) return;
+  try {
+    const raw = await getFile('money/bitkub_summary.json', 'meyjiro/personal');
+    if (!raw) { el.innerHTML = '<div class="lbl">🪙 Bitkub データなし</div>'; return; }
+    const d = JSON.parse(raw);
+    const thb = v => Math.round(v).toLocaleString() + 'バーツ';
+    const as = d.assets || [], cash = as.find(a => a.currency === 'THB') || {};
+    const coins = as.filter(a => a.currency !== 'THB');
+    const row = (k, v) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:3px 0"><span>${k}</span><span>${v}</span></div>`;
+    el.innerHTML = `<div class="lbl">🪙 Bitkub<span style="color:var(--text2)">・${esc(d.updated || '')}時点（日本時間）</span></div>
+      <div class="navline"><span class="main">${thb(d.total_thb)}</span>${d.total_jpy ? `<span class="sub">約${money(d.total_jpy, 'JPY')}</span>` : ''}</div>
+      ${d.error ? `<div class="borrow">⚠️ ${esc(d.error)}（上の数字は前回のまま）</div>` : ''}
+      <div style="margin-top:6px;font-size:13px">
+      ${coins.map(a => row(`${esc(a.currency)} ${a.total}`, `${thb(a.value_thb)}${a.vs_avg_buy_pct != null ? `<span style="color:${a.vs_avg_buy_pct >= 0 ? 'var(--ok,#2e7d32)' : 'var(--ng,#c62828)'}">（買値の平均より ${a.vs_avg_buy_pct >= 0 ? '+' : ''}${a.vs_avg_buy_pct}%）</span>` : ''}`)).join('')}
+      ${row('バーツ（すぐ使える）', thb(cash.available || 0))}
+      ${cash.reserved ? row('バーツ（注文で押さえ中）', thb(cash.reserved)) : ''}
+      </div>
+      ${(d.open_orders || []).map(o => `<div class="borrow" style="margin-top:6px">出している注文：${esc(o.sym.replace('_THB', ''))}が ${thb(o.rate)} になったら${o.side === 'buy' ? `${thb(o.thb)}分買う` : `${o.coins}売る`}（今より ${o.gap_pct}%・${esc(o.placed)}）</div>`).join('')}`;
+  } catch (e) { el.innerHTML = '<div class="lbl">🪙 Bitkub 読み込み失敗</div>'; }
+}
+
 async function loadIbkr() {
   const navEl = $('invest-nav'), hEl = $('invest-holdings');
   try {
@@ -4635,6 +4662,8 @@ async function loadIbkr() {
     </div>`;
     navEl.insertAdjacentHTML('beforeend', '<div class="navcard" id="fx-card" style="margin-top:8px"><div class="lbl">💱 円転タイミング 読み込み中…</div></div>');
     loadFx(rate, c.JPY);
+    navEl.insertAdjacentHTML('beforeend', '<div class="navcard" id="bitkub-card" style="margin-top:8px"><div class="lbl">🪙 Bitkub 読み込み中…</div></div>');
+    loadBitkub();
     $('nav-swap').addEventListener('click', () => {
       localStorage.setItem('nav-cur', yenFirst ? 'usd' : 'jpy'); loadIbkr();
     });
