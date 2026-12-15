@@ -883,6 +883,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 .q2-k{font-size:11px;opacity:.6;margin-bottom:1px}
 .q2-v{font-size:15.5px;line-height:1.4;word-break:break-all;white-space:pre-wrap;font-variant-numeric:tabular-nums}
 .q2-v.mask{letter-spacing:.12em;opacity:.7}
+.q2-n{font-size:11px;opacity:.55;line-height:1.45;margin-top:2px;word-break:break-all}
 .q2-eye,.q2-cp{flex:none;border:0;background:transparent;color:inherit;font-size:16px;padding:6px 8px;border-radius:8px;cursor:pointer;opacity:.55}
 .q2-f.done .q2-cp{opacity:1;color:#22a06b}
 .q2-note{font-size:11.5px;opacity:.6;line-height:1.5;padding:7px 12px 10px;border-top:1px solid var(--line,rgba(128,128,128,.14))}
@@ -1501,7 +1502,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-14.3';
+const APP_VERSION = '2026-12-15.1';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -4915,13 +4916,60 @@ const V_SECRET_KEY = /パスワード|pass|pwd|暗証|PIN\b|コード|code|secre
 const V_PLAIN_KEY = /ID|URL|ユーザー|アカウント|メール|mail|名義|有効期限|名$|端末|用途|登録|redirect|scope/i;
 const vStrip = t => t.replace(/\*\*/g, '').replace(/`/g, '').trim();
 const vSecret = (k, v) => (V_SECRET_KEY.test(k) && !(V_PLAIN_KEY.test(k) && !/パスワード|pass|secret|token|トークン|暗証|コード|cvv/i.test(k))) || /^[A-Za-z0-9_\-+=\/.:]{28,}$/.test(v);
+// 値のうしろに付いた説明（「（◯月◯日 メグ提供）」「→ …済み」）を値から外す。コピーされるのは値だけ・説明は小さく下に出す
+//   （2026-12-15 メグ「パスワードをコピーすると余計な文章が入ってる」）
+function vPeel(k, v) {
+  if (/^有効期限/.test(k) || /\n/.test(v)) return [v, ''];
+  let note = '';
+  const m = v.match(/^([^（]*[^（\s])\s*(（[\s\S]*)$/);
+  // 外すのは ID・パスワードのような欄か、値が空白なしの1語のときだけ（説明文の欄を文の途中で切らない）
+  if (m && !/^（[^）]*）\s*[A-Za-z0-9]/.test(m[2]) && (!/\s/.test(m[1]) || V_SECRET_KEY.test(k) || /ID|メール|mail|ユーザー|アカウント|ログイン|名義|電話/i.test(k))) { v = m[1]; note = m[2]; }
+  const a = v.match(/^(\S+)\s+(→[\s\S]*)$/);
+  if (a) { v = a[1]; note = (a[2] + ' ' + note).trim(); }
+  return [v, note];
+}
+// 「ユーザー lab」「API Key `…`」「USDT（TRC20）T…」のように、見出しと値が空白だけで並ぶ書き方を 見出し／値 に分ける
+function vRelabel(raw) {
+  const s = raw.replace(/\*\*/g, '').trim(); let m;
+  if ((m = s.match(/^([A-Za-z][A-Za-z ]{1,20}|[^`:：（）\s]{1,12})\s+`([^`]+)`\s*([\s\S]*)$/))) return { k: m[1].trim(), v: m[2], n: m[3] };
+  if ((m = s.match(/^(\S{1,12}（[^）]*）)\s*([A-Za-z0-9]{20,})$/))) return { k: m[1], v: m[2], n: '' };
+  if ((m = s.match(/^(ユーザー|パスワード|電話|番号|メール|表示名|ハンドル予定|ハンドル|アカウント)\s+(\S[\s\S]*)$/))) { if (m[1] === 'メール' && !/^\S+@\S+/.test(m[2])) return null; return { k: m[1], v: m[2], n: '' }; }
+  return null;
+}
+// 見出しのない値（URL・メール・@名前）に見出しを付ける
+function vBare(raw) {
+  const s = vStrip(raw), head = s.replace(/\s*（[\s\S]*$/, '');
+  if (/^https?:\/\/\S+$/.test(head)) return { k: 'URL', v: s };
+  if (/^[\w.+\-]+@[\w\-]+(\.[\w\-]+)+$/.test(head)) return { k: 'メール', v: s };
+  if (/^@[\w.\-]+$/.test(head)) return { k: 'アカウント', v: s };
+  const r = vRelabel(raw); return r ? { k: r.k, v: r.v + (r.n ? ' ' + r.n : ''), re: true } : null;
+}
+const V_CRED = /パスワード|pass|合言葉|トークン|token|secret|キー|key/i;
 function vaultParse(text) {
-  const cats = []; let cat = null, card = null, fence = null, pend = null, grp = '';
-  const field = (k, v) => { v = vStrip(v); if (card && v) card.fields.push({ k: vStrip(k), v, g: grp, secret: vSecret(k, v), url: /^https?:\/\/\S+$/.test(v) }); };
-  const kv = part => part.match(/^([^:：\/]{1,28}?)\s*[:：](?!\/\/)\s*([\s\S]*)$/);
+  const cats = []; let cat = null, card = null, fence = null, pend = null, grp = '', th = null, thWait = null, inTbl = false;
+  const field = (k, v, g) => {
+    k = vStrip(k); let note = '';
+    const r = vRelabel(v);   // 「Basic認証: ユーザー lab」「API（…）: API Key `…`」→ 中の見出しを使う
+    if (r) { const base = k.replace(/（[\s\S]*$/, '').trim(); k = r.k.startsWith(base.split(/\s/)[0]) ? r.k : base + ' ' + r.k; v = r.v; note = r.n; }
+    v = vStrip(v); if (!card || !v) return;
+    const ua = v.match(/^(https?:\/\/\S+)\s+(アカウント|ユーザー|ID)\s+(\S[\s\S]*)$/);   // 「URL アカウント 名前」と並ぶ行は2つの欄に
+    if (ua) { field(k, ua[1], g); field(k + ' ' + ua[2], ua[3], g); return; }
+    const p = vPeel(k, v); v = p[0]; note = [p[1], vStrip(note)].filter(Boolean).join(' ');
+    if (k.length > 28) { const kn = (k.match(/（[^）]*）/g) || []).join(''); k = k.replace(/（[^）]*）/g, '').trim(); note = [kn, note].filter(Boolean).join(' '); }
+    card.fields.push({ k, v, note, g: g === undefined ? grp : g, secret: /^https?:\/\/[^?\s]+$/.test(v) ? false : vSecret(k, v) || /^https?:\/\/\S+[?&][\w]+=[\w\-]{12,}/.test(v), url: /^https?:\/\/\S+$/.test(v) });   // ただのURLは伏せない・鍵つきのURLは伏せる
+  };
+  // メモの文中に埋もれたパスワード・合言葉を欄として取り出し、メモの側は伏せる
+  const memo = t => {
+    t = vStrip(t);
+    t = t.replace(/(パスワード|合言葉)([^:：。、／]{0,24}[:：]\s*)([^\s（）。、／]+)/g, (m, kw, mid, val) => { field(kw, val); return kw + mid + '••••'; });
+    card.memos.push(t);
+  };
+  const kv = part => part.match(/^((?:[^:：\/（。]|（[^）]*）){1,28}?)\s*[:：](?!\/\/)\s*([\s\S]*)$/);
+  const flushTh = () => { if (thWait) { const c = thWait; thWait = null; if (c.length >= 2 && c[0]) field(c[0], c.slice(1).filter(Boolean).join(' / ')); else memo(c.join(' ')); } };
   text.split('\n').forEach(raw => {
     const l = raw.replace(/\s+$/, '');
     if (fence !== null) { if (/^\s*```/.test(l)) { const v = fence.join('\n').trim(); if (v) field((pend && pend.k) || '内容', v); if (v && card) card.fields[card.fields.length - 1].secret = true; fence = null; pend = null; } else fence.push(l.trim()); return; }
+    if (!/^\s*\|/.test(l)) { flushTh(); th = null; inTbl = false; }
     if (/^\s*```/.test(l)) { fence = []; return; }
     if (!l.trim() || /^\s*<[^>]*>\s*(<\/[^>]*>)?\s*$/.test(l)) return;
     const h = l.match(/^(#{1,4})\s+(.*)/);
@@ -4933,30 +4981,40 @@ function vaultParse(text) {
       return;
     }
     if (!card) return;
-    if (/^\s*\|/.test(l)) {   // 表
+    if (/^\s*\|/.test(l)) {   // 表。見出しの行があれば、列の名前を欄の名前に・1列目をまとまりの名前にする（URL・ID・パスワードを別々にコピーできる）
       const cells = l.trim().replace(/^\||\|$/g, '').split('|').map(x => x.trim());
-      if (cells.every(x => /^[-: ]*$/.test(x))) return;
-      if (cells.length >= 2 && cells[0]) field(cells[0], cells.slice(1).filter(Boolean).join(' / ')); else card.memos.push(vStrip(cells.join(' ')));
+      if (cells.every(x => /^[-: ]*$/.test(x))) { if (thWait) { th = thWait.map(vStrip); thWait = null; } return; }
+      if (!inTbl) { inTbl = true; thWait = cells; return; }
+      flushTh();
+      if (th && th.length >= 3 && cells.length >= 3) { const g = vStrip(cells[0]); cells.slice(1).forEach((c, i) => { if (c) field(th[i + 1] || '内容', c, g); }); return; }
+      if (cells.length >= 2 && cells[0]) field(cells[0], cells.slice(1).filter(Boolean).join(' / ')); else memo(cells.join(' '));
       return;
     }
     const b = l.match(/^\s*[-*]\s+(.*)$/);
     if (!b) {
       if (pend && /^\s{2,}\S/.test(l)) { field(pend.k, l.trim()); card.fields[card.fields.length - 1].secret = card.fields[card.fields.length - 1].secret || V_SECRET_KEY.test(pend.k); return; }
-      card.memos.push(vStrip(l)); pend = null; return;
+      memo(l); pend = null; return;
     }
     const c = b[1].trim(); pend = null;
-    const parts = c.split(/\s+／\s+|\s+\/\s+/).filter(Boolean);
-    const got = parts.map(kv);
-    if (parts.length > 1 && got.every(Boolean)) { got.forEach(m => field(m[1], m[2])); return; }
+    const parts = c.split(/\s*／\s*|\s+\/\s+/).filter(Boolean);
+    const got = parts.map(p => { const m = kv(p.replace(/^\*\*/, '')); return m && m[2].trim() ? { k: m[1], v: m[2] } : vBare(p); });
+    const emit = () => { let pfx = ''; got.forEach((g, i) => {
+      if (!g) { memo(parts[i]); return; }
+      if (i === 0) { const r = vRelabel(g.v); const base = vStrip(g.k).replace(/（[\s\S]*$/, '').trim(); if (r && !r.k.startsWith(base.split(/\s/)[0])) pfx = base + ' '; }
+      field((g.re && pfx ? pfx : '') + g.k, g.v);
+    }); };
+    if (parts.length > 1 && got.every(Boolean)) { emit(); return; }
+    if (parts.length > 1 && !got[0] && got.some(g => g && V_CRED.test(g.k))) { emit(); return; }
     const m = kv(c);
     if (m && m[2].trim()) field(m[1], m[2]);
     else if (m && !m[2].trim()) pend = { k: vStrip(m[1]) };
-    else card.memos.push(vStrip(c));
+    else memo(c);
   });
+  flushTh();
   // 普段使う欄＝ログインに要るもの・カード番号など。それ以外（登録先・用途・長い説明・メモ）は畳む
   const MAIN = /^(URL|ID|ログイン|メール|e?-?mail|パスワード|PASS|pwd|番号|有効期限|セキュリティコード|名義|口座番号|ユーザー|アカウント|トークン|client_(id|secret)|API|キー|合言葉|暗証|電話)/i;
   cats.forEach(c => c.cards.forEach(cd => {
-    cd.fields.forEach(f => { f.main = MAIN.test(f.k); });
+    cd.fields.forEach(f => { f.main = MAIN.test(f.k) || f.k.split(/\s+/).some(w => MAIN.test(w)) || /パスワード|トークン/.test(f.k); });   // 「楽天 パスワード」「Basic認証 ユーザー」のように頭に名前が付いた欄も普段使う欄に
     if (!cd.fields.some(f => f.main)) cd.fields.slice(0, 2).forEach(f => { f.main = true; });   // 何も当たらなければ頭の2つは出す
   }));
   return cats;
@@ -4969,18 +5027,21 @@ function vaultRender() {
   const cats = vaultCache.cats; const q = ($('vault-q').value || '').trim().toLowerCase();
   if (window.__vaultCatPreset) { const i = cats.findIndex(c => c.title.startsWith(window.__vaultCatPreset)); if (i >= 0) vst.cat = i; window.__vaultCatPreset = ''; }
   vaultFlat.length = 0;
-  const icon = t => (t.match(/^\S+/) || [''])[0], name = t => t.replace(/^\S+\s*/, '');
-  const hit = c => !q || (c.title + '\n' + c.fields.map(f => (f.k || '') + ' ' + (f.v || '')).join('\n') + '\n' + c.memos.join('\n')).toLowerCase().includes(q);
+  // 頭の絵文字だけを外す。字や数字で始まる題名（Bitkub・Apple ID・DTI CASH…）は切らない（2026-12-15 メグ「メグ提供という意味不明の題名」）
+  const icon = t => (t.match(/^[^\p{L}\p{N}\s（(]+/u) || [''])[0], name = t => t.replace(/^[^\p{L}\p{N}\s（(]+\s*/u, '');
+  // 題名から日付を外す：かっこが日付で始まればかっこごと、途中にあればその区切り（・）だけ
+  const vTitle = t => t.replace(/（20\d\d-\d\d-\d\d[^）]*）/g, '').replace(/（([^（）]*20\d\d-\d\d-\d\d[^（）]*)）/g, (m, x) => { const r = x.split('・').filter(y => !/20\d\d-\d\d-\d\d/.test(y)); return r.length ? '（' + r.join('・') + '）' : ''; }).trim();
+  const hit = c => !q || (c.title + '\n' + c.fields.map(f => (f.k || '') + ' ' + (f.v || '') + ' ' + (f.note || '')).join('\n') + '\n' + c.memos.join('\n')).toLowerCase().includes(q);
   const rowHtml = (ci, fi) => {
     const c = vaultFlat[ci], f = c.fields[fi];
     const sk = c.title + '|' + fi, masked = f.secret && !vst.shown[sk];
     const key = (!f.main && f.g ? f.g + ' ・ ' : '') + f.k;   // 畳んだ中では、どの口座・どの人の欄かが分かるように見出しを頭に付ける
-    return `<div class="q2-f" data-vf="${ci}-${fi}"><div class="q2-ft"><div class="q2-k">${esc(key)}</div><div class="q2-v${masked ? ' mask' : ''}">${masked ? '••••••••' : esc(f.v)}</div></div>
+    return `<div class="q2-f" data-vf="${ci}-${fi}"><div class="q2-ft"><div class="q2-k">${esc(key)}</div><div class="q2-v${masked ? ' mask' : ''}">${masked ? '••••••••' : esc(f.v)}</div>${f.note ? `<div class="q2-n">${esc(f.note)}</div>` : ''}</div>
       ${f.secret ? `<button class="q2-eye" data-veye="${ci}-${fi}" aria-label="表示／伏せる">${masked ? '👁' : '🙈'}</button>` : ''}${f.url ? `<button class="q2-open" data-vurl="${ci}-${fi}" aria-label="開く">↗</button>` : ''}<span class="q2-cp">📋</span></div>`;
   };
   const cardHtml = (c, cat) => {
     const ci = vaultFlat.push(c) - 1; const pay = /^💳/.test(c.title);
-    const dm = c.title.match(/（(20\d\d-\d\d-\d\d)[^）]*）/); const title = c.title.replace(/（20\d\d-\d\d-\d\d[^）]*）/, '').trim();
+    const dm = c.title.match(/(20\d\d-\d\d-\d\d)/); const title = vTitle(c.title);
     let lastG = '', mainHtml = '', detHtml = '', nDet = 0;
     c.fields.forEach((f, fi) => {
       if (f.main) { if (f.g && f.g !== lastG) mainHtml += `<div class="v2-grp">${esc(f.g)}</div>`; lastG = f.g || lastG; mainHtml += rowHtml(ci, fi); }
