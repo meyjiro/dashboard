@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 echo "== データの形"; node test/data-shape.mjs; a=$?
 echo "== 見張り（実データ）"; node test/ops-check.mjs "$@"; b=$?
 echo "== やりとり板の書き込み"; node test/board-merge.mjs; c=$?
+echo "== 金庫の読み方"; node test/vault-parse.mjs; f=$?   # 2026-12-15 題名が切れる・コピーに説明が混ざる の再発防止
 
 # CSSの事故検知（2026-09-19）: 「セレクタ /* コメント */」のように、セレクタの直後に { が無い行があると、
 # 次の規則が子孫セレクタに巻き込まれて効かなくなる（カンブリアのリーダーが開かなかった原因）。
@@ -20,4 +21,4 @@ try{for(const m of s.matchAll(/<script[^>]*>([\\s\\S]*?)<\\/script>/g)) new Func
 #    データの形（a）と見張り（b）は外のデータの新しさで赤くなるので、表示だけにして止めない。
 #    止めると、道場の自動 push（_tools/run-dojo.sh）まで止まり、道場の見張りがさらに赤くなる（自分で自分を閉じ込める）
 [ $a -eq 0 ] && [ $b -eq 0 ] || echo "⚠️ データの形か見張りに赤がある（push は止めない。中身を見て直す）"
-[ $c -eq 0 ] && [ $d -eq 0 ] && [ $e -eq 0 ]
+[ $c -eq 0 ] && [ $d -eq 0 ] && [ $e -eq 0 ] && [ $f -eq 0 ]

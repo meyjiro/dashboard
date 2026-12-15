@@ -1502,7 +1502,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-15.1';
+const APP_VERSION = '2026-12-15.2';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -4919,7 +4919,8 @@ const vSecret = (k, v) => (V_SECRET_KEY.test(k) && !(V_PLAIN_KEY.test(k) && !/�
 // 値のうしろに付いた説明（「（◯月◯日 メグ提供）」「→ …済み」）を値から外す。コピーされるのは値だけ・説明は小さく下に出す
 //   （2026-12-15 メグ「パスワードをコピーすると余計な文章が入ってる」）
 function vPeel(k, v) {
-  if (/^有効期限/.test(k) || /\n/.test(v)) return [v, ''];
+  if (/\n/.test(v)) return [v, ''];
+  if (/^有効期限/.test(k)) { const e = v.match(/^(.*?)（(\d\d\/\d\d)）\s*$/); return e ? [e[2], e[1].trim()] : [v, '']; }   // カードの入力欄に入れる形（月/年）を値に
   let note = '';
   const m = v.match(/^([^（]*[^（\s])\s*(（[\s\S]*)$/);
   // 外すのは ID・パスワードのような欄か、値が空白なしの1語のときだけ（説明文の欄を文の途中で切らない）
@@ -4933,7 +4934,10 @@ function vRelabel(raw) {
   const s = raw.replace(/\*\*/g, '').trim(); let m;
   if ((m = s.match(/^([A-Za-z][A-Za-z ]{1,20}|[^`:：（）\s]{1,12})\s+`([^`]+)`\s*([\s\S]*)$/))) return { k: m[1].trim(), v: m[2], n: m[3] };
   if ((m = s.match(/^(\S{1,12}（[^）]*）)\s*([A-Za-z0-9]{20,})$/))) return { k: m[1], v: m[2], n: '' };
-  if ((m = s.match(/^(ユーザー|パスワード|電話|番号|メール|表示名|ハンドル予定|ハンドル|アカウント)\s+(\S[\s\S]*)$/))) { if (m[1] === 'メール' && !/^\S+@\S+/.test(m[2])) return null; return { k: m[1], v: m[2], n: '' }; }
+  if ((m = s.match(/^(ユーザー|パスワード|電話|番号|メール|表示名|ハンドル予定|ハンドル|アカウント|会社名|名前)\s+(\S[\s\S]*)$/))) {
+    if (m[1] === 'メール') { const e = m[2].match(/[\w.+\-]+@[\w\-]+(\.[\w\-]+)+/); return e ? { k: 'メール', v: e[0], n: m[2].replace(e[0], '…').trim() === '…' ? '' : m[2].replace(e[0], '…').trim() } : null; }
+    return { k: m[1], v: m[2], n: '' };
+  }
   return null;
 }
 // 見出しのない値（URL・メール・@名前）に見出しを付ける
@@ -4942,7 +4946,7 @@ function vBare(raw) {
   if (/^https?:\/\/\S+$/.test(head)) return { k: 'URL', v: s };
   if (/^[\w.+\-]+@[\w\-]+(\.[\w\-]+)+$/.test(head)) return { k: 'メール', v: s };
   if (/^@[\w.\-]+$/.test(head)) return { k: 'アカウント', v: s };
-  const r = vRelabel(raw); return r ? { k: r.k, v: r.v + (r.n ? ' ' + r.n : ''), re: true } : null;
+  const r = vRelabel(raw); return r ? { k: r.k, v: raw, re: true } : null;
 }
 const V_CRED = /パスワード|pass|合言葉|トークン|token|secret|キー|key/i;
 function vaultParse(text) {
@@ -4962,6 +4966,7 @@ function vaultParse(text) {
   const memo = t => {
     t = vStrip(t);
     t = t.replace(/(パスワード|合言葉)([^:：。、／]{0,24}[:：]\s*)([^\s（）。、／]+)/g, (m, kw, mid, val) => { field(kw, val); return kw + mid + '••••'; });
+    const at = t.match(/(?:^|\s)(@[A-Za-z0-9_]{3,})(?=[\s（。]|$)/); if (at && !card.fields.some(f => f.v === at[1])) field('アカウント', at[1]);
     card.memos.push(t);
   };
   const kv = part => part.match(/^((?:[^:：\/（。]|（[^）]*）){1,28}?)\s*[:：](?!\/\/)\s*([\s\S]*)$/);
@@ -5001,7 +5006,7 @@ function vaultParse(text) {
     const emit = () => { let pfx = ''; got.forEach((g, i) => {
       if (!g) { memo(parts[i]); return; }
       if (i === 0) { const r = vRelabel(g.v); const base = vStrip(g.k).replace(/（[\s\S]*$/, '').trim(); if (r && !r.k.startsWith(base.split(/\s/)[0])) pfx = base + ' '; }
-      field((g.re && pfx ? pfx : '') + g.k, g.v);
+      field(g.re && pfx ? pfx.trim() : g.k, g.v);
     }); };
     if (parts.length > 1 && got.every(Boolean)) { emit(); return; }
     if (parts.length > 1 && !got[0] && got.some(g => g && V_CRED.test(g.k))) { emit(); return; }
@@ -5030,7 +5035,7 @@ function vaultRender() {
   // 頭の絵文字だけを外す。字や数字で始まる題名（Bitkub・Apple ID・DTI CASH…）は切らない（2026-12-15 メグ「メグ提供という意味不明の題名」）
   const icon = t => (t.match(/^[^\p{L}\p{N}\s（(]+/u) || [''])[0], name = t => t.replace(/^[^\p{L}\p{N}\s（(]+\s*/u, '');
   // 題名から日付を外す：かっこが日付で始まればかっこごと、途中にあればその区切り（・）だけ
-  const vTitle = t => t.replace(/（20\d\d-\d\d-\d\d[^）]*）/g, '').replace(/（([^（）]*20\d\d-\d\d-\d\d[^（）]*)）/g, (m, x) => { const r = x.split('・').filter(y => !/20\d\d-\d\d-\d\d/.test(y)); return r.length ? '（' + r.join('・') + '）' : ''; }).trim();
+  const vTitle = t => t.replace(/（20\d\d-\d\d-\d\d[^）]*）/g, '').replace(/（([^（）]*20\d\d-\d\d-\d\d[^（）]*)）/g, (m, x) => { const r = x.split(/[・。]/).filter(y => !/20\d\d-\d\d-\d\d/.test(y)); return r.length ? '（' + r.join('・') + '）' : ''; }).trim();
   const hit = c => !q || (c.title + '\n' + c.fields.map(f => (f.k || '') + ' ' + (f.v || '') + ' ' + (f.note || '')).join('\n') + '\n' + c.memos.join('\n')).toLowerCase().includes(q);
   const rowHtml = (ci, fi) => {
     const c = vaultFlat[ci], f = c.fields[fi];
