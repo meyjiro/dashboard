@@ -1502,7 +1502,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-15.2';
+const APP_VERSION = '2026-12-17.1';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -1840,6 +1840,8 @@ async function loadNums(){
       const base=hStats(rows,todayS), sc=hScore(cur,base), sk=sickNow();
       if(sk){
         cards.push({i:'🤒', t:`療養中 ${sk.day}日目`, s:'記録はお休みでいい期間', m:`${+sk.start.slice(5,7)}/${+sk.start.slice(8,10)}〜`});
+      } else if(!sc && cur){
+        cards.push({i:'⌚', t:'記録なし', s:'Apple Watch の記録がない日', m:`${+cur.date.slice(5,7)}/${+cur.date.slice(8,10)}`});
       } else if(sc){
         const n=sc.total;
         const cuts=hCuts(rows,todayS,base);
@@ -3475,6 +3477,8 @@ function hScore(row, base) {
   const g = {};
   for (const [col, , , , dir, grp] of H_METRICS) {
     if (!dir || !base[col] || !row || !row[col]) continue;
+    // 🔴 2026-12-17: 歩数0の日は Apple Watch も iPhone も記録なし（12/16 が 0 で入り「休養」と出た）。活動の値は数えない
+    if (grp === 'active' && !(+row.steps > 0)) continue;
     const z = Math.max(-2.5, Math.min(2.5, (+row[col] - base[col].med) / base[col].sd * dir));
     (g[grp] = g[grp] || []).push(Math.max(5, Math.min(100, 50 + z * 22)));
   }
@@ -3488,6 +3492,8 @@ function hScore(row, base) {
     const wt = weight * Math.min(1, g[key].length / 2);
     sum += per[key] * wt; w += wt;
   }
+  // 回復も活動も無い日（Apple Watch を外していた日）は、歩き方だけで点数を出さない
+  if (per.recover == null && per.active == null) return null;
   return w ? { total: Math.round(sum / w), per } : null;
 }
 
@@ -3520,6 +3526,7 @@ function renderHealthHero(rows, todayS) {
   const SICK_MSG = '記録はお休みでいい期間です。空いた日は「療養」として残ります。';
   if (!sc) {   // Apple Watch を外していて点数が出ない日も、療養中の表示だけは出す
     if (sk) $('health-hero').innerHTML = `<div class="hero"><div class="hero-top"><div class="hero-txt"><div class="st">🤒 療養中 ${sk.day}日目</div><div class="msg">${SICK_MSG}</div></div></div></div>`;
+    else $('health-hero').innerHTML = `<div class="hero"><div class="hero-top"><div class="hero-txt"><div class="st">⌚ ${+cur.date.slice(5,7)}/${+cur.date.slice(8,10)}は記録なし</div><div class="msg">Apple Watch の記録がない日なので、点数は出していません。体の状態が悪いという意味ではありません。</div></div></div></div>`;
     return;
   }
   const n = sc.total;
