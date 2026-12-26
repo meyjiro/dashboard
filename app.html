@@ -1502,7 +1502,7 @@ a.inl{color:var(--accent);text-decoration:underline;word-break:break-all}
 
 <script>
 // ── アプリのバージョン（app.html を commit すると .git/hooks/pre-commit が自動で上げる。画面の版表示と自動更新の判定に使う）──
-const APP_VERSION = '2026-12-17.1';
+const APP_VERSION = '2026-12-26.1';
 const REPO = 'meyjiro/claude-context';
 const BRANCH = 'main';
 
@@ -1510,7 +1510,9 @@ const BRANCH = 'main';
 //    例: { start:'2027-01-10', end:'2027-01-20', title:'2027年1月 日本', url:'trip_202701.html' },
 //    🔴 2026-11-22: 過ぎた7月の旅行だけが残っていたので空にした（旅行のタイルは trip.html の一覧へ飛ぶ）
 const TRIP_BASE = 'https://mebiusmagic.com/mebius_admin/';
-const TRIPS = [];
+const TRIPS = [
+  { start:'2027-01-06', end:'2027-01-13', title:'2027年1月 中国・長沙', url:'trip_202701.html' },
+];
 function tripTile() {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
